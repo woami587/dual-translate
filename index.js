@@ -5,7 +5,7 @@ import * as STScript from "../../../../script.js";
 
 import { escapeHtml, renderInlineMarkup, hashString, splitParagraphs, splitPlainParagraphs } from "./lib/text.js";
 import { createCache } from "./lib/cache.js";
-import { createDeepSeekProvider, createGoogleProvider } from "./lib/providers.js";
+import { createDeepSeekProvider, createGoogleProvider, createBingProvider } from "./lib/providers.js";
 
 const extensionName = "dual-translate";
 
@@ -24,7 +24,7 @@ const languagePairs = {
 
 const defaultSettings = {
     enabled: true,
-    translateProvider: "deepseek", // "deepseek" | "google"
+    translateProvider: "deepseek", // "deepseek" | "google" | "bing"
     googleMode: "auto", // 谷歌连接方式："auto" 先试浏览器直连、不通再走酒馆后端 | "direct" 只直连 | "backend" 只走酒馆后端
     apiUrl: "https://api.deepseek.com/v1",
     apiKey: "",
@@ -66,7 +66,8 @@ const getHeaders = () =>
 const deepseek = createDeepSeekProvider({ getConfig: settings });
 const GOOGLE_MODES = ["auto", "direct", "backend"];
 const google = createGoogleProvider({ getHeaders, getMode: () => settings().googleMode });
-const providers = { deepseek, google };
+const bing = createBingProvider({ getHeaders });
+const providers = { deepseek, google, bing };
 const currentProvider = () => providers[settings().translateProvider] || deepseek;
 
 /* ===================== 工具 ===================== */
@@ -106,13 +107,15 @@ function syncLanguageControls() {
 
 // 翻译源切换后的界面：选谷歌时不需要 Key，DeepSeek 设置折叠起来（输入框翻译按钮仍然用它）。
 function syncProviderControls(provider) {
-    const isGoogle = settings().translateProvider === "google";
-    $("#dt_provider").val(settings().translateProvider);
-    $("#dt_google_settings").toggle(isGoogle);
+    const p = settings().translateProvider;
+    const notDeepseek = p !== "deepseek";
+    $("#dt_provider").val(p);
+    $("#dt_google_settings").toggle(p === "google");
+    $("#dt_bing_settings").toggle(p === "bing");
     $("#dt_google_mode").val(settings().googleMode);
-    $("#dt_ds_summary").text(isGoogle ? "输入框翻译所用的 DeepSeek 设置" : "DeepSeek 设置");
-    $("#dt_ds_note").toggle(isGoogle);
-    if (provider !== false) $("#dt_ds_details").prop("open", !isGoogle);
+    $("#dt_ds_summary").text(notDeepseek ? "输入框翻译所用的 DeepSeek 设置" : "DeepSeek 设置");
+    $("#dt_ds_note").toggle(notDeepseek);
+    if (provider !== false) $("#dt_ds_details").prop("open", !notDeepseek);
 }
 
 function updateCacheStats() {
@@ -449,7 +452,7 @@ function addInputButton() {
             toastr.success(`已翻译为 ${direction.targetLang}`, "", { timeOut: 2000 });
         } catch (err) {
             console.error("[dual-translate]", err);
-            const hint = err.code === "no_key" && settings().translateProvider === "google"
+            const hint = err.code === "no_key" && settings().translateProvider !== "deepseek"
                 ? "（输入框翻译固定使用 DeepSeek：请在设置里展开「输入框翻译所用的 DeepSeek 设置」填写）"
                 : "";
             toastr.error(err.message + hint, "输入框翻译失败", { timeOut: 8000 });
@@ -570,7 +573,12 @@ const settingsHtml = `
       <select id="dt_provider" class="text_pole">
         <option value="deepseek">DeepSeek（或其他 OpenAI 兼容接口）</option>
         <option value="google">谷歌翻译（无需 Key，需能访问谷歌）</option>
+        <option value="bing">必应翻译（无需 Key，经酒馆后端）</option>
       </select>
+      <div id="dt_bing_settings">
+        <small class="dt-setting-hint">必应翻译不需要 API Key，请求由酒馆后端转发（必应网页接口不允许浏览器直连），所以需要酒馆自带 /api/translate/bing 接口。这是非官方的网页接口，必应改版时可能临时失效。</small>
+        <input type="button" id="dt_bing_test" class="menu_button" value="🔌 测试必应连接" />
+      </div>
       <div id="dt_google_settings">
         <small class="dt-setting-hint">谷歌翻译不需要 API Key，但这台设备必须能访问谷歌（通常需要开梯子 / VPN）。</small>
         <label for="dt_google_mode">谷歌连接方式</label>
@@ -697,6 +705,19 @@ jQuery(async () => {
             toastr.error(err.message, "谷歌翻译测试失败", { timeOut: 10000 });
         } finally {
             btn.prop("disabled", false).val("🔌 测试谷歌连接");
+        }
+    });
+
+    $("#dt_bing_test").on("click", async function () {
+        const btn = $(this).prop("disabled", true).val("⏳ 测试中…");
+        try {
+            const [r] = await bing.translateMany(["He carried her bridal style."], { targetLang: getTranslationDirection(false).targetLang });
+            toastr.success(`连接正常：He carried her bridal style. → ${r}`, "必应翻译", { timeOut: 6000 });
+        } catch (err) {
+            console.error("[dual-translate]", err);
+            toastr.error(err.message, "必应翻译测试失败", { timeOut: 10000 });
+        } finally {
+            btn.prop("disabled", false).val("🔌 测试必应连接");
         }
     });
 
