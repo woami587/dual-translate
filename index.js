@@ -5,7 +5,7 @@ import * as STScript from "../../../../script.js";
 
 import { escapeHtml, renderInlineMarkup, hashString, splitParagraphs, splitPlainParagraphs } from "./lib/text.js";
 import { createCache } from "./lib/cache.js";
-import { createDeepSeekProvider, createGoogleProvider, createBingProvider } from "./lib/providers.js";
+import { createDeepSeekProvider, createGoogleProvider, createAzureProvider } from "./lib/providers.js";
 
 const extensionName = "dual-translate";
 
@@ -24,7 +24,9 @@ const languagePairs = {
 
 const defaultSettings = {
     enabled: true,
-    translateProvider: "deepseek", // "deepseek" | "google" | "bing"
+    translateProvider: "deepseek", // "deepseek" | "google" | "azure"
+    azureKey: "", // Azure 翻译密钥：只保存在酒馆本地设置里
+    azureRegion: "eastasia", // Azure 翻译资源所在区域
     googleMode: "auto", // 谷歌连接方式："auto" 先试浏览器直连、不通再走酒馆后端 | "direct" 只直连 | "backend" 只走酒馆后端
     apiUrl: "https://api.deepseek.com/v1",
     apiKey: "",
@@ -66,8 +68,8 @@ const getHeaders = () =>
 const deepseek = createDeepSeekProvider({ getConfig: settings });
 const GOOGLE_MODES = ["auto", "direct", "backend"];
 const google = createGoogleProvider({ getHeaders, getMode: () => settings().googleMode });
-const bing = createBingProvider({ getHeaders });
-const providers = { deepseek, google, bing };
+const azure = createAzureProvider({ getConfig: settings });
+const providers = { deepseek, google, azure };
 const currentProvider = () => providers[settings().translateProvider] || deepseek;
 
 /* ===================== 工具 ===================== */
@@ -111,7 +113,7 @@ function syncProviderControls(provider) {
     const notDeepseek = p !== "deepseek";
     $("#dt_provider").val(p);
     $("#dt_google_settings").toggle(p === "google");
-    $("#dt_bing_settings").toggle(p === "bing");
+    $("#dt_azure_settings").toggle(p === "azure");
     $("#dt_google_mode").val(settings().googleMode);
     $("#dt_ds_summary").text(notDeepseek ? "输入框翻译所用的 DeepSeek 设置" : "DeepSeek 设置");
     $("#dt_ds_note").toggle(notDeepseek);
@@ -147,6 +149,10 @@ function loadSettings() {
     for (const k in defaultSettings) {
         if (s[k] === undefined) s[k] = defaultSettings[k];
     }
+    if (s.translateProvider === "bing") {
+        s.translateProvider = "google"; // 必应已移除，旧设置自动改用谷歌
+        saveSettingsDebounced();
+    }
     if (!providers[s.translateProvider]) s.translateProvider = "deepseek";
     if (!GOOGLE_MODES.includes(s.googleMode)) s.googleMode = "auto";
 
@@ -155,6 +161,8 @@ function loadSettings() {
     $("#dt_api_url").val(s.apiUrl);
     $("#dt_api_key").val(s.apiKey);
     $("#dt_model").val(s.model);
+    $("#dt_azure_key").val(s.azureKey);
+    $("#dt_azure_region").val(s.azureRegion);
     syncLanguageControls();
     syncProviderControls();
     $("#dt_bar_color").val(s.barColor);
@@ -573,11 +581,19 @@ const settingsHtml = `
       <select id="dt_provider" class="text_pole">
         <option value="deepseek">DeepSeek（或其他 OpenAI 兼容接口）</option>
         <option value="google">谷歌翻译（无需 Key，需能访问谷歌）</option>
-        <option value="bing">必应翻译（无需 Key，经酒馆后端）</option>
+        <option value="azure">Azure 翻译（需要密钥，浏览器直连）</option>
       </select>
-      <div id="dt_bing_settings">
-        <small class="dt-setting-hint">必应翻译不需要 API Key，请求由酒馆后端转发（必应网页接口不允许浏览器直连），所以需要酒馆自带 /api/translate/bing 接口。这是非官方的网页接口，必应改版时可能临时失效。</small>
-        <input type="button" id="dt_bing_test" class="menu_button" value="🔌 测试必应连接" />
+      <div id="dt_azure_settings">
+        <small class="dt-setting-hint">Azure Translator 需要密钥，请求由浏览器直接发给 Azure，不经过酒馆后端。密钥只保存在本地设置里。</small>
+        <div class="dt-field">
+          <label for="dt_azure_key">密钥</label>
+          <input type="password" id="dt_azure_key" class="text_pole" autocomplete="off" />
+        </div>
+        <div class="dt-field">
+          <label for="dt_azure_region">区域</label>
+          <input type="text" id="dt_azure_region" class="text_pole" placeholder="eastasia" />
+        </div>
+        <input type="button" id="dt_azure_test" class="menu_button" value="🔌 测试 Azure 连接" />
       </div>
       <div id="dt_google_settings">
         <small class="dt-setting-hint">谷歌翻译不需要 API Key，但这台设备必须能访问谷歌（通常需要开梯子 / VPN）。</small>
@@ -659,6 +675,8 @@ jQuery(async () => {
     bind("#dt_api_url", "apiUrl");
     bind("#dt_api_key", "apiKey");
     bind("#dt_model", "model");
+    bind("#dt_azure_key", "azureKey");
+    bind("#dt_azure_region", "azureRegion");
     bind("#dt_bar_color", "barColor");
 
     $("#dt_provider").on("change", function () {
@@ -708,16 +726,16 @@ jQuery(async () => {
         }
     });
 
-    $("#dt_bing_test").on("click", async function () {
+    $("#dt_azure_test").on("click", async function () {
         const btn = $(this).prop("disabled", true).val("⏳ 测试中…");
         try {
-            const [r] = await bing.translateMany(["He carried her bridal style."], { targetLang: getTranslationDirection(false).targetLang });
-            toastr.success(`连接正常：He carried her bridal style. → ${r}`, "必应翻译", { timeOut: 6000 });
+            const [r] = await azure.translateMany(["Princess carry."], { targetLang: getTranslationDirection(false).targetLang });
+            toastr.success(`连接正常：Princess carry. → ${r}`, "Azure 翻译", { timeOut: 6000 });
         } catch (err) {
-            console.error("[dual-translate]", err);
-            toastr.error(err.message, "必应翻译测试失败", { timeOut: 10000 });
+            console.error("[dual-translate]", err.message);
+            toastr.error(err.message, "Azure 翻译测试失败", { timeOut: 10000 });
         } finally {
-            btn.prop("disabled", false).val("🔌 测试必应连接");
+            btn.prop("disabled", false).val("🔌 测试 Azure 连接");
         }
     });
 
